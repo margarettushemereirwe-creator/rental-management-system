@@ -1,0 +1,16 @@
+rules_version = '2';
+
+// General storage rules for MRMS image/document uploads.
+// Paths used by the app:
+//   profile_images/{userId}-{timestamp}.jpg
+//   property_logos/{landlordId|propertyId}-{timestamp}.jpg
+//   caretaker_ids/{landlordId}-{timestamp}.jpg
+//   user_documents/{userId}/{type}-{timestamp}.jpg
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Any authenticated user can read/write (app uses auth for all uploads)
+    match /{allPaths=**} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}

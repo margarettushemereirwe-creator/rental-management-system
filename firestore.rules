@@ -1,0 +1,185 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isLandlord() {
+      return isSignedIn() && userDoc().data.role == "landlord";
+    }
+
+    // True if the current user is the landlord who owns this property
+    function isLandlordForProperty(propertyId) {
+      return isLandlord() &&
+             exists(/databases/$(database)/documents/properties/$(propertyId)) &&
+             get(/databases/$(database)/documents/properties/$(propertyId))
+               .data.landlordId == request.auth.uid;
+    }
+
+    // Users
+    match /users/{userId} {
+      allow read, update: if isSignedIn() && request.auth.uid == userId;
+      allow create: if isSignedIn();
+    }
+
+    // Caretaker's assigned property cache (used by rules to allow tenant/room read for their property)
+    match /users/{userId}/caretaker_property/{docId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isCaretakerForProperty(propertyId) {
+      return isSignedIn() && userDoc().data.role == "caretaker" &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)/caretaker_property/current) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)/caretaker_property/current).data.propertyId == propertyId;
+    }
+
+    // Helper: current user is the tenant user for this tenant document.
+    function isTenantUserForTenant(tenantId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+             get(/databases/$(database)/documents/tenants/$(tenantId)).data.userId == request.auth.uid;
+    }
+
+    // Properties
+    match /properties/{propertyId} {
+      allow read: if isSignedIn();
+      allow create: if isLandlord() &&
+                    request.resource.data.landlordId == request.auth.uid;
+      allow update, delete: if isLandlord() &&
+                            resource.data.landlordId == request.auth.uid;
+    }
+
+    // Rooms: LANDLORD can load rooms of his property. Caretaker can read rooms of assigned property.
+    match /rooms/{roomId} {
+      allow read: if isSignedIn() &&
+                   (isLandlordForProperty(resource.data.propertyId) ||
+                    isCaretakerForProperty(resource.data.propertyId));
+      allow create: if isSignedIn() &&
+                     isLandlordForProperty(request.resource.data.propertyId);
+      allow update, delete: if isSignedIn() &&
+                              isLandlordForProperty(resource.data.propertyId);
+    }
+
+    // Tenants: LANDLORD can see all tenants under his property (landlordId == uid). Also tenant self, or caretaker for that property.
+    match /tenants/{tenantId} {
+      allow read: if isSignedIn() &&
+                   (resource.data.landlordId == request.auth.uid ||
+                    resource.data.userId == request.auth.uid ||
+                    resource.data.tenantEmail == request.auth.token.email ||
+                    (resource.data.additionalInfo != null &&
+                     resource.data.additionalInfo.email == request.auth.token.email) ||
+                    isCaretakerForProperty(resource.data.propertyId));
+      allow create: if isLandlord() &&
+                    request.resource.data.landlordId == request.auth.uid;
+      allow update: if (isLandlord() &&
+                     resource.data.landlordId == request.auth.uid) ||
+                   (isSignedIn() &&
+                    (resource.data.tenantEmail == request.auth.token.email ||
+                     (resource.data.additionalInfo != null &&
+                      resource.data.additionalInfo.email == request.auth.token.email)));
+      allow delete: if isLandlord() &&
+                    resource.data.landlordId == request.auth.uid;
+    }
+
+    // Caretakers
+    match /caretakers/{caretakerId} {
+      allow read: if (isLandlord() &&
+                  resource.data.landlordId == request.auth.uid) ||
+                (isSignedIn() &&
+                 (resource.data.userId == request.auth.uid ||
+                  resource.data.caretakerEmail == request.auth.token.email ||
+                  resource.data.email == request.auth.token.email));
+      allow create: if isLandlord() &&
+                    request.resource.data.landlordId == request.auth.uid;
+      allow update: if (isLandlord() &&
+                     resource.data.landlordId == request.auth.uid) ||
+                   (isSignedIn() &&
+                    (resource.data.caretakerEmail == request.auth.token.email ||
+                     resource.data.email == request.auth.token.email));
+      allow delete: if isLandlord() &&
+                    resource.data.landlordId == request.auth.uid;
+    }
+
+    // Payments (rent payments, PesaPal, etc.)
+    match /payments/{paymentId} {
+      // Read permissions:
+      // - Landlord for the property
+      // - Caretaker assigned to that property
+      // - Tenant whose user account owns the tenantId on the payment
+      allow read: if isSignedIn() &&
+                  (
+                    isLandlordForProperty(resource.data.propertyId) ||
+                    isCaretakerForProperty(resource.data.propertyId) ||
+                    isTenantUserForTenant(resource.data.tenantId)
+                  );
+
+      // Tenants create their own payment records, but values must match their tenant document.
+      allow create: if isSignedIn() &&
+                    isTenantUserForTenant(request.resource.data.tenantId) &&
+                    exists(/databases/$(database)/documents/tenants/$(request.resource.data.tenantId)) &&
+                    get(/databases/$(database)/documents/tenants/$(request.resource.data.tenantId)).data.propertyId == request.resource.data.propertyId &&
+                    get(/databases/$(database)/documents/tenants/$(request.resource.data.tenantId)).data.landlordId == request.resource.data.landlordId;
+
+      // Updates (e.g. marking as paid from the app) are allowed only for:
+      // - The same tenant user who created it, and only for non-structural fields.
+      allow update: if isSignedIn() &&
+                    isTenantUserForTenant(resource.data.tenantId) &&
+                    // Prevent changing ownership/amount fields
+                    request.resource.data.tenantId == resource.data.tenantId &&
+                    request.resource.data.propertyId == resource.data.propertyId &&
+                    request.resource.data.landlordId == resource.data.landlordId &&
+                    request.resource.data.amount == resource.data.amount &&
+                    request.resource.data.months == resource.data.months;
+
+      // Landlord can delete a payment record for their property (e.g. cleanup).
+      allow delete: if isLandlordForProperty(resource.data.propertyId);
+    }
+
+    // Maintenance requests
+    match /maintenance/{maintenanceId} {
+      allow read, update: if isSignedIn() &&
+        (resource.data.landlordId == request.auth.uid ||
+         isCaretakerForProperty(resource.data.propertyId) ||
+         (resource.data.tenantId != null &&
+          get(/databases/$(database)/documents/tenants/$(resource.data.tenantId)).data.userId == request.auth.uid));
+      allow create: if isSignedIn() &&
+        (request.resource.data.landlordId == request.auth.uid ||
+         (request.resource.data.tenantId != null &&
+          get(/databases/$(database)/documents/tenants/$(request.resource.data.tenantId)).data.userId == request.auth.uid));
+      allow delete: if isLandlord() && resource.data.landlordId == request.auth.uid;
+    }
+    match /maintenance_messages/{messageId} {
+      allow read, create: if isSignedIn();
+      allow update, delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+    }
+
+    // User-uploaded documents (caretaker/tenant: IDs, UCE, UACE, LC1 letter, etc.)
+    // Owner (userId) can read/update/delete. Landlord can read when document has their landlordId (so they can view in Details).
+    match /user_documents/{docId} {
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow read, update, delete: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid ||
+         (isLandlord() && resource.data.get('landlordId', '') == request.auth.uid));
+    }
+
+    // Landlord-allowed document resubmit (one more submit) for a tenant/caretaker. Doc ID = that user's uid.
+    match /document_resubmit_allowed/{targetUserId} {
+      allow read: if isSignedIn() &&
+        (request.auth.uid == targetUserId || (resource.data.landlordId == request.auth.uid));
+      allow create, update: if isSignedIn() &&
+        request.resource.data.landlordId == request.auth.uid;
+      allow delete: if isSignedIn() && request.auth.uid == targetUserId;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

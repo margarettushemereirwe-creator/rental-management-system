@@ -1,0 +1,16 @@
+{
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs20",
+    "predeploy": ["npm --prefix \"$RESOURCE_DIR\" run build"]
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "hosting": {
+    "public": "hosting/public",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"]
+  },
+  "flutter": {"platforms":{"android":{"default":{"projectId":"mrms-b7aa6","appId":"1:67035279920:android:abf590f6ed57adafb4f3f5","fileOutput":"android/app/google-services.json"}},"dart":{"lib/firebase_options.dart":{"projectId":"mrms-b7aa6","configurations":{"android":"1:67035279920:android:abf590f6ed57adafb4f3f5","ios":"1:67035279920:ios:934ada3acb44a4e5b4f3f5","macos":"1:67035279920:ios:934ada3acb44a4e5b4f3f5","web":"1:67035279920:web:7a71e72774c37cf6b4f3f5","windows":"1:67035279920:web:3e0b74c15c1bc758b4f3f5"}}}}}
+}
